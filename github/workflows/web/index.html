@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Пульт">
+<meta name="theme-color" content="#0b0906">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="stylesheet" href="/style.css">
+<title>Пульт монтажа</title>
+</head>
+<body>
+<header><span class="brand">ПУЛЬТ</span><span id="net" class="dot" title="связь с ноутбуком"></span></header>
+
+<main>
+  <section id="locked" hidden>
+    <h1>Нужен ключ</h1>
+    <p>Откройте ссылку с ключом, которую прислал Claude. Это нужно один раз.</p>
+  </section>
+
+  <section id="send" class="tab">
+    <h1>Отправить на ноутбук</h1>
+    <label class="field">Подпись к партии
+      <input id="label" type="text" maxlength="60" placeholder="например: сейф Береке">
+    </label>
+    <label class="big-btn">
+      <input id="files" type="file" accept="video/*,image/*" multiple hidden>
+      Выбрать видео
+    </label>
+    <p class="hint">В окне выбора нажмите «Параметры» и выберите «Текущий» формат — так видео уйдёт без пересжатия.</p>
+    <ul id="queue" class="list"></ul>
+  </section>
+
+  <section id="jobs" class="tab" hidden>
+    <h1>Задания</h1>
+    <ul id="jobs-list" class="list"></ul>
+  </section>
+
+  <section id="ready" class="tab" hidden>
+    <h1>Готовые ролики</h1>
+    <ul id="ready-list" class="list"></ul>
+  </section>
+
+  <section id="laptop" class="tab" hidden>
+    <h1>Ноутбук</h1>
+    <div id="laptop-info" class="card"></div>
+    <button id="push-btn" class="big-btn">Включить уведомления</button>
+    <p id="push-hint" class="hint"></p>
+  </section>
+</main>
+
+<nav>
+  <button data-tab="send" class="on">Отправить</button>
+  <button data-tab="jobs">Задания</button>
+  <button data-tab="ready">Готовые</button>
+  <button data-tab="laptop">Ноутбук</button>
+</nav>
+<script src="/app.js"></script>
+</body>
+</html>
