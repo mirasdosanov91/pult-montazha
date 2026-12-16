@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+config.json
+vapid_private.pem
+push_subs.json
+pult.log
+.pytest_cache/
+web/icon-*.png
