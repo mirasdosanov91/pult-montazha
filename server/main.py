@@ -42,6 +42,33 @@ def setup_tailscale(port: int, log: logging.Logger) -> None:
     log.info("tailscale serve: %s %s", r.returncode, (r.stdout + r.stderr).strip()[:500])
 
 
+def ts_dns_name() -> str:
+    """Имя компьютера в Tailscale (для ссылки с ключом)."""
+    ts = tailscale_exe()
+    if not ts:
+        return ""
+    import json
+    try:
+        r = subprocess.run([ts, "status", "--json"], capture_output=True, text=True, timeout=20,
+                           creationflags=NO_WINDOW)
+        return json.loads(r.stdout)["Self"]["DNSName"].rstrip(".")
+    except Exception:
+        return ""
+
+
+def lan_ip() -> str:
+    """Адрес этого компьютера в местной сети (по нему телевизор открывает экран)."""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))  # пакет не отправляется, так ОС выбирает сетевую карту
+        return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
 def enable_autostart(log: logging.Logger) -> None:
     """Автозапуск при входе в Windows (только для текущего пользователя)."""
     if not getattr(sys, "frozen", False) or sys.platform != "win32":
@@ -65,7 +92,9 @@ def main() -> None:
     logging.basicConfig(filename=base / "pult.log", level=logging.INFO, encoding="utf-8",
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     log = logging.getLogger("pult")
-    cfg = core.load_config(base / "config.json")
+    first_run = not (base / "config.json").exists()
+    exe_name = Path(sys.executable).stem.lower() if getattr(sys, "frozen", False) else ""
+    cfg = core.load_config(base / "config.json", default_role="screen" if exe_name.startswith("ekran") else "pult")
     log.info("start %s root=%s port=%s", core.VERSION, cfg.root, cfg.port)
     enable_autostart(log)
     try:
@@ -73,8 +102,20 @@ def main() -> None:
     except Exception as e:
         log.warning("tailscale: %s", e)
     push = Push(cfg)
-    Watcher(cfg, push).start()
-    uvicorn.run(create_app(cfg, push), host="127.0.0.1", port=cfg.port, log_config=None,
+    host = "127.0.0.1"
+    if cfg.role == "screen":
+        host = "0.0.0.0"  # телевизор в той же сети берёт страницу экрана
+        cfg.lan_url = f"http://{lan_ip()}:{cfg.port}/screen"
+        cfg.ts_name = ts_dns_name()
+        (base / "адрес для телевизора.txt").write_text(cfg.lan_url + "\n", encoding="utf-8")
+        log.info("screen for TV: %s, tailscale: %s", cfg.lan_url, cfg.ts_name)
+        if first_run:
+            import threading
+            import webbrowser
+            threading.Timer(3, lambda: webbrowser.open(f"http://localhost:{cfg.port}/setup")).start()
+    else:
+        Watcher(cfg, push).start()
+    uvicorn.run(create_app(cfg, push), host=host, port=cfg.port, log_config=None,
                 proxy_headers=True, forwarded_allow_ips="127.0.0.1")
 
 

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 CHUNK_MAX = 16 * 1024 * 1024
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".webm"}
 READY_EXT = VIDEO_EXT | {".png", ".jpg", ".jpeg", ".webp", ".gif"}
@@ -29,6 +29,9 @@ class Config:
     key: str
     push_sub: str
     path: Path
+    role: str = "pult"  # "pult" — ноутбук монтажа, "screen" — компьютер с экраном в клинике
+    ts_name: str = ""   # имя этого компьютера в Tailscale, например desktop-abc.tail1234.ts.net
+    lan_url: str = ""   # адрес страницы экрана для телевизора в местной сети
 
     @property
     def sources(self) -> Path:
@@ -43,17 +46,28 @@ class Config:
         return self.root / "готовые"
 
     @property
+    def screen(self) -> Path:
+        return self.root / "экран"
+
+    @property
     def state_dir(self) -> Path:
         return self.path.parent
 
 
-def load_config(path: Path) -> Config:
+def load_config(path: Path, default_role: str = "pult") -> Config:
     """Читает config.json; при первом запуске создаёт его со случайным ключом."""
     data = {}
     if path.exists():
         data = json.loads(path.read_text(encoding="utf-8"))
+    if "role" not in data and default_role != "pult":
+        data["role"] = default_role
     changed = False
-    defaults = {"root": "D:\\cloude", "port": 8770, "push_sub": "mailto:pult@example.com"}
+    role = data.get("role", "pult")
+    changed = changed or ("role" in data and not path.exists())
+    if role == "screen":
+        defaults = {"root": str(path.parent), "port": 8780, "push_sub": "mailto:pult@example.com"}
+    else:
+        defaults = {"root": "D:\\cloude", "port": 8770, "push_sub": "mailto:pult@example.com"}
     for k, v in defaults.items():
         if k not in data:
             data[k] = v
@@ -65,8 +79,8 @@ def load_config(path: Path) -> Config:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     cfg = Config(root=Path(data["root"]), port=int(data["port"]), key=data["key"],
-                 push_sub=data["push_sub"], path=path)
-    for d in (cfg.sources, cfg.ready):
+                 push_sub=data["push_sub"], path=path, role=role)
+    for d in ((cfg.screen,) if role == "screen" else (cfg.sources, cfg.ready)):
         d.mkdir(parents=True, exist_ok=True)
     return cfg
 
@@ -108,9 +122,11 @@ def inside(base: Path, p: Path) -> bool:
 class Uploads:
     """Загрузка кусками с докачкой. Недокачанное лежит в исходники/.pult_tmp."""
 
-    def __init__(self, cfg: Config):
+    def __init__(self, cfg: Config, dest: Path | None = None, dated: bool = True):
         self.cfg = cfg
-        self.tmp = cfg.sources / ".pult_tmp"
+        self.dest = dest or cfg.sources
+        self.dated = dated
+        self.tmp = self.dest / ".pult_tmp"
         self.tmp.mkdir(parents=True, exist_ok=True)
         self.lock = threading.Lock()
 
@@ -167,11 +183,14 @@ class Uploads:
         with self.lock:
             if self.offset(uid) != meta["size"]:
                 raise ValueError("incomplete")
-            folder_name = meta["day"] + (f" {meta['label']}" if meta["label"] else "")
-            folder = self.cfg.sources / safe_name(folder_name, meta["day"], keep_ext=False)
+            if self.dated:
+                folder_name = meta["day"] + (f" {meta['label']}" if meta["label"] else "")
+                folder = self.dest / safe_name(folder_name, meta["day"], keep_ext=False)
+            else:
+                folder = self.dest
             folder.mkdir(parents=True, exist_ok=True)
             dest = unique_path(folder, meta["name"])
-            if not inside(self.cfg.sources, dest):
+            if not inside(self.dest, dest):
                 raise ValueError("bad path")
             os.replace(self._part(uid), dest)
             self._meta(uid).unlink(missing_ok=True)

@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import core
 from .push import Push
+from .screen import Screen
 
 COOKIE = "pult_key"
 
@@ -22,9 +23,11 @@ def web_dir() -> Path:
 
 def create_app(cfg: core.Config, push: Push | None = None) -> FastAPI:
     app = FastAPI(title="Пульт монтажа", docs_url=None, redoc_url=None, openapi_url=None)
-    uploads = core.Uploads(cfg)
+    screen_role = cfg.role == "screen"
+    uploads = core.Uploads(cfg, dest=cfg.screen, dated=False) if screen_role else core.Uploads(cfg)
     uploads.cleanup()
     push = push or Push(cfg)
+    scr = Screen(cfg) if screen_role else None
 
     def auth(request: Request) -> None:
         got = request.cookies.get(COOKIE) or request.headers.get("x-pult-key") or ""
@@ -41,7 +44,7 @@ def create_app(cfg: core.Config, push: Push | None = None) -> FastAPI:
 
     @app.get("/api/me", dependencies=[Depends(auth)])
     def me():
-        return {"ok": True, "version": core.VERSION}
+        return {"ok": True, "version": core.VERSION, "role": cfg.role}
 
     @app.get("/api/health", dependencies=[Depends(auth)])
     def health():
@@ -118,6 +121,77 @@ def create_app(cfg: core.Config, push: Push | None = None) -> FastAPI:
     @app.post("/api/push/test", dependencies=[Depends(auth)])
     def push_test():
         return {"sent": push.send("Пульт монтажа", "Уведомления работают", "/")}
+
+    # ---- экран в зоне ожидания (только на компьютере клиники)
+    if scr:
+        @app.get("/")
+        def screen_admin():
+            return FileResponse(web_dir() / "screen-admin.html")
+
+        @app.get("/setup")
+        def setup(request: Request):
+            """Страница настройки — открывается только на самом компьютере клиники."""
+            local = request.client and request.client.host in ("127.0.0.1", "::1")
+            proxied = "x-forwarded-for" in request.headers or "tailscale-user-login" in request.headers
+            if not local or proxied:
+                raise HTTPException(403, "только на этом компьютере")
+            import io
+            import qrcode
+            import qrcode.image.svg
+            pair = f"https://{cfg.ts_name}/pair?key={cfg.key}" if cfg.ts_name else ""
+            svg = ""
+            if pair:
+                buf = io.BytesIO()
+                qrcode.make(pair, image_factory=qrcode.image.svg.SvgPathImage, box_size=12).save(buf)
+                svg = buf.getvalue().decode()
+            from fastapi.responses import HTMLResponse
+            body = f"""<!DOCTYPE html><html lang="ru"><meta charset="utf-8"><title>Экран клиники — настройка</title>
+<body style="font:20px/1.5 Segoe UI,sans-serif;background:#0b0906;color:#f4eee3;padding:40px;max-width:900px">
+<h1 style="color:#f6c977">Экран клиники работает</h1>
+<h2>1. Телевизор</h2><p>В браузере телевизора LG откройте адрес:<br>
+<b style="font-size:34px;color:#f6c977">{cfg.lan_url}</b></p>
+<h2>2. iPhone</h2>
+{('<p>Наведите камеру iPhone на код и откройте ссылку в Safari:</p><div style="background:#fff;display:inline-block;padding:16px">' + svg + '</div>') if svg else '<p style="color:#ff5a47">Tailscale не найден или не включён. Установите Tailscale, войдите тем же аккаунтом, что на iPhone, и перезапустите ekran.exe.</p>'}
+</body></html>"""
+            return HTMLResponse(body)
+
+        @app.get("/screen")
+        def tv_page():  # для телевизора по местной сети, без ключа: только публичные ролики
+            return FileResponse(web_dir() / "tv.html")
+
+        @app.get("/screen/playlist")
+        def playlist():
+            return scr.playlist()
+
+        @app.get("/screen/media/{name}")
+        def screen_media(name: str):
+            try:
+                return FileResponse(scr.file(name), headers={"Cache-Control": "public, max-age=86400"})
+            except KeyError:
+                raise HTTPException(404, "нет такого файла")
+
+        @app.post("/api/screen/order", dependencies=[Depends(auth)])
+        async def screen_order(request: Request):
+            try:
+                return scr.set_order((await request.json()).get("names"))
+            except (ValueError, AttributeError) as e:
+                raise HTTPException(400, str(e))
+
+        @app.delete("/api/screen/item/{name}", dependencies=[Depends(auth)])
+        def screen_remove(name: str):
+            try:
+                scr.remove(name)
+            except KeyError:
+                raise HTTPException(404, "нет такого файла")
+            return {"ok": True}
+
+        @app.post("/api/screen/ticker", dependencies=[Depends(auth)])
+        async def screen_ticker(request: Request):
+            return {"ticker": scr.set_ticker((await request.json()).get("text", ""))}
+
+        @app.get("/api/screen/items", dependencies=[Depends(auth)])
+        def screen_items():
+            return scr.playlist()
 
     @app.exception_handler(HTTPException)
     async def http_err(_req: Request, exc: HTTPException):

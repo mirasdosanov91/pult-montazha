@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DoctorDos — экран</title>
+<style>
+  :root{--gold:#f0b050;--gold2:#f6c977;--ink:#f4eee3;--quiet:#b9ab92}
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{width:100%;height:100%;overflow:hidden;background:#070605;color:var(--ink);
+    font-family:"Segoe UI",Roboto,"LG Smart UI",sans-serif;cursor:none}
+  body{background:radial-gradient(ellipse at 50% 40%,#2a1d0b 0%,#0b0906 55%,#050403 100%)}
+  #stage{position:absolute;left:0;right:0;top:0;bottom:9vh;display:flex;align-items:center;justify-content:center}
+  #frame{position:relative;height:78vh;width:43.9vh;border-radius:1.4vh;overflow:hidden;background:#000;
+    box-shadow:0 0 0 .35vh rgba(240,176,80,.85),0 0 6vh rgba(240,176,80,.25)}
+  #frame video,#frame img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .6s}
+  #frame .on{opacity:1}
+  .side{position:absolute;top:0;bottom:9vh;width:31vw;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
+  #left{left:0}#right{right:0}
+  #logo{width:22vw;filter:drop-shadow(0 0 2vh rgba(240,176,80,.35))}
+  #slogan{margin-top:3vh;font-size:2.6vh;letter-spacing:.35em;color:var(--gold2);text-transform:uppercase}
+  #clock{font-size:15vh;font-weight:300;letter-spacing:.02em;line-height:1;color:var(--ink)}
+  #date{margin-top:2vh;font-size:3.4vh;color:var(--gold2)}
+  #ticker{position:absolute;left:0;right:0;bottom:0;height:9vh;overflow:hidden;white-space:nowrap;
+    background:linear-gradient(180deg,rgba(20,14,6,.95),rgba(8,6,3,.98));border-top:.25vh solid rgba(240,176,80,.7)}
+  #tickerText{position:absolute;top:0;left:100%;height:100%;display:flex;align-items:center;font-size:4.4vh;color:var(--gold2);
+    will-change:transform}
+  #hint{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:3vh 5vh;border-radius:2vh;font-size:3.4vh;
+    background:rgba(0,0,0,.8);border:.3vh solid var(--gold);color:var(--ink);display:none;text-align:center}
+  #empty{font-size:3vh;color:var(--quiet);padding:4vh;text-align:center}
+</style>
+</head>
+<body>
+<div id="left" class="side"><img id="logo" src="/logo.png" alt="DoctorDos"><div id="slogan">цифровая стоматология</div></div>
+<div id="stage"><div id="frame"><div id="empty">Здесь появятся ролики клиники</div></div></div>
+<div id="right" class="side"><div id="clock">--:--</div><div id="date"></div></div>
+<div id="ticker"><div id="tickerText"></div></div>
+<div id="hint">Нажмите <b>ОК</b> на пульте телевизора,<br>чтобы включить звук</div>
+<script>
+'use strict';
+var list = [], version = '', idx = -1, timer = null, needTap = false, cur = null;
+var frame = document.getElementById('frame');
+
+function pad(n){ return (n < 10 ? '0' : '') + n; }
+function tick(){
+  var d = new Date();
+  document.getElementById('clock').textContent = pad(d.getHours()) + ':' + pad(d.getMinutes());
+  var ds = d.toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' });
+  document.getElementById('date').textContent = ds.charAt(0).toUpperCase() + ds.slice(1);
+}
+setInterval(tick, 1000); tick();
+
+// бегущая строка
+var tx = document.getElementById('tickerText'), tPos = 0, tLast = 0;
+function setTicker(text){
+  text = text || '';
+  if (tx.getAttribute('data-t') === text) return;
+  tx.setAttribute('data-t', text);
+  tx.textContent = text ? ('•  ' + text + '      ') : '';
+  tPos = 0;
+}
+function runTicker(t){
+  if (tLast) {
+    var w = tx.offsetWidth, W = window.innerWidth;
+    tPos += (t - tLast) * W / 14000;          // экран за ~14 секунд
+    if (tPos > W + w) tPos = 0;
+    tx.style.transform = 'translateX(' + (-tPos) + 'px)';
+  }
+  tLast = t; requestAnimationFrame(runTicker);
+}
+requestAnimationFrame(runTicker);
+
+// список роликов
+function load(){
+  var x = new XMLHttpRequest();
+  x.open('GET', '/screen/playlist?_=' + Date.now());
+  x.onload = function(){
+    try {
+      var d = JSON.parse(x.responseText);
+      setTicker(d.ticker);
+      if (d.version !== version) {
+        version = d.version; list = d.items;
+        document.getElementById('empty').style.display = list.length ? 'none' : 'block';
+        if (!cur && list.length) next();
+      }
+    } catch (e) {}
+  };
+  x.send();
+}
+setInterval(load, 30000); load();
+
+function clearCur(){
+  if (timer) { clearTimeout(timer); timer = null; }
+  var old = cur; cur = null;
+  if (old) { old.className = ''; setTimeout(function(){ if (old.tagName === 'VIDEO') { old.pause(); old.removeAttribute('src'); old.load(); } if (old.parentNode) old.parentNode.removeChild(old); }, 700); }
+}
+function next(){
+  if (!list.length) { clearCur(); return; }
+  idx = (idx + 1) % list.length;
+  var it = list[idx], el;
+  if (it.type === 'image') {
+    el = document.createElement('img');
+    el.onload = function(){ show(el); };
+    el.onerror = function(){ setTimeout(next, 1000); };
+    el.src = it.url;
+    timer = null;
+    setTimeout(function(){ if (cur === el) next(); }, (it.seconds || 12) * 1000);
+  } else {
+    el = document.createElement('video');
+    el.playsInline = true; el.preload = 'auto'; el.muted = needTap;
+    el.src = it.url;
+    el.onended = next;
+    el.onerror = function(){ setTimeout(next, 1000); };
+    el.oncanplay = function(){
+      el.oncanplay = null; show(el);
+      var p = el.play();
+      if (p && p.catch) p.catch(function(){ needTap = true; el.muted = true; el.play(); document.getElementById('hint').style.display = 'block'; });
+    };
+  }
+  frame.appendChild(el);
+}
+function show(el){
+  var old = cur; cur = el;
+  requestAnimationFrame(function(){ el.className = 'on'; });
+  if (old) { old.className = ''; setTimeout(function(){ if (old.tagName === 'VIDEO') { old.pause(); old.removeAttribute('src'); old.load(); } if (old.parentNode) old.parentNode.removeChild(old); }, 700); }
+}
+function unlock(){
+  needTap = false; document.getElementById('hint').style.display = 'none';
+  if (cur && cur.tagName === 'VIDEO') { cur.muted = false; cur.play(); }
+}
+document.addEventListener('keydown', unlock);
+document.addEventListener('click', unlock);
+// на всякий случай раз в сутки ночью перезагружаем страницу (обновления, утечки памяти)
+setInterval(function(){ var h = new Date().getHours(); if (h === 4) location.reload(); }, 3600000);
+</script>
+</body>
+</html>
