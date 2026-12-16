@@ -1,0 +1,38 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pytest httpx
+      - run: python -m pytest -q tests
+
+  build:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pyinstaller==6.11.1 pillow
+      - run: python tools/make_icons.py
+      - run: pyinstaller --onefile --noconsole --name pult --paths . --add-data "web;web" --collect-submodules uvicorn --collect-submodules server server/main.py
+      - run: python -c "import os; print(os.path.getsize('dist/pult.exe'))"
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.${{ github.run_number }}
+          name: Пульт 0.1.${{ github.run_number }}
+          files: dist/pult.exe
