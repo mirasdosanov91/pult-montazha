@@ -28,6 +28,18 @@
   #hint{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:3vh 5vh;border-radius:2vh;font-size:3.4vh;
     background:rgba(0,0,0,.8);border:.3vh solid var(--gold);color:var(--ink);display:none;text-align:center}
   #empty{font-size:3vh;color:var(--quiet);padding:4vh;text-align:center}
+  /* режим «весь экран» (улица): ролик на всю площадь, без боковых панелей */
+  body.full .side{display:none}
+  body.full #stage{left:0;right:0;top:0}
+  body.full #frame{width:100%;height:100%;border-radius:0;box-shadow:none}
+  body.full #frame video,body.full #frame img{object-fit:contain}
+  body.full.clock #corner{display:block}
+  #corner{display:none;position:absolute;top:2vh;right:3vw;font-size:7vh;font-weight:300;color:var(--ink);
+    text-shadow:0 0 2vh rgba(0,0,0,.9);z-index:2}
+  body.noclock #clock,body.noclock #date{display:none}
+  body.noticker #ticker{display:none}
+  body.noticker #stage,body.noticker .side{bottom:0}
+  body.full #tickerText{font-size:6vh}
 </style>
 </head>
 <body>
@@ -35,16 +47,19 @@
 <div id="stage"><div id="frame"><div id="empty">Здесь появятся ролики клиники</div></div></div>
 <div id="right" class="side"><div id="clock">--:--</div><div id="date"></div></div>
 <div id="ticker"><div id="tickerText"></div></div>
+<div id="corner"></div>
 <div id="hint">Нажмите <b>ОК</b> на пульте телевизора,<br>чтобы включить звук</div>
 <script>
 'use strict';
-var list = [], version = '', idx = -1, timer = null, needTap = false, cur = null;
+var list = [], version = '', idx = -1, timer = null, needTap = false, cur = null, sound = true;
+var sid = (location.search.match(/[?&]s=([a-z0-9_-]+)/) || [])[1] || 'zal';
 var frame = document.getElementById('frame');
 
 function pad(n){ return (n < 10 ? '0' : '') + n; }
 function tick(){
   var d = new Date();
   document.getElementById('clock').textContent = pad(d.getHours()) + ':' + pad(d.getMinutes());
+  document.getElementById('corner').textContent = pad(d.getHours()) + ':' + pad(d.getMinutes());
   var ds = d.toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' });
   document.getElementById('date').textContent = ds.charAt(0).toUpperCase() + ds.slice(1);
 }
@@ -73,11 +88,15 @@ requestAnimationFrame(runTicker);
 // список роликов
 function load(){
   var x = new XMLHttpRequest();
-  x.open('GET', '/screen/playlist?_=' + Date.now());
+  x.open('GET', '/screen/' + sid + '/playlist?_=' + Date.now());
   x.onload = function(){
     try {
       var d = JSON.parse(x.responseText);
       setTicker(d.ticker);
+      var st = d.settings || {};
+      document.body.className = (st.fit === 'full' ? 'full ' : '') + (st.clock === false ? 'noclock ' : 'clock ') + (st.ticker === false || !d.ticker ? 'noticker' : '');
+      sound = st.sound !== false;
+      if (!sound) { needTap = false; document.getElementById('hint').style.display = 'none'; if (cur && cur.tagName === 'VIDEO') cur.muted = true; }
       if (d.version !== version) {
         version = d.version; list = d.items;
         document.getElementById('empty').style.display = list.length ? 'none' : 'block';
@@ -107,14 +126,14 @@ function next(){
     setTimeout(function(){ if (cur === el) next(); }, (it.seconds || 12) * 1000);
   } else {
     el = document.createElement('video');
-    el.playsInline = true; el.preload = 'auto'; el.muted = needTap;
+    el.playsInline = true; el.preload = 'auto'; el.muted = needTap || !sound;
     el.src = it.url;
     el.onended = next;
     el.onerror = function(){ setTimeout(next, 1000); };
     el.oncanplay = function(){
       el.oncanplay = null; show(el);
       var p = el.play();
-      if (p && p.catch) p.catch(function(){ needTap = true; el.muted = true; el.play(); document.getElementById('hint').style.display = 'block'; });
+      if (p && p.catch) p.catch(function(){ if (!sound) return; needTap = true; el.muted = true; el.play(); document.getElementById('hint').style.display = 'block'; });
     };
   }
   frame.appendChild(el);
@@ -126,7 +145,7 @@ function show(el){
 }
 function unlock(){
   needTap = false; document.getElementById('hint').style.display = 'none';
-  if (cur && cur.tagName === 'VIDEO') { cur.muted = false; cur.play(); }
+  if (cur && cur.tagName === 'VIDEO') { cur.muted = !sound; cur.play(); }
 }
 document.addEventListener('keydown', unlock);
 document.addEventListener('click', unlock);

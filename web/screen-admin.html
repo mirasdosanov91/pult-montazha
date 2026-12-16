@@ -19,11 +19,18 @@
     color:var(--ink);font:17px/1.4 -apple-system,system-ui,sans-serif}
   .thumb{width:72px;height:128px;object-fit:cover;border-radius:8px;background:#000;flex:none}
   .it{display:flex;gap:12px}
+  .seg{display:flex;gap:6px;margin:4px 0 14px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:4px}
+  .seg button{flex:1;padding:10px;border:0;border-radius:9px;background:none;color:var(--quiet);font-size:16px}
+  .seg button.on{background:linear-gradient(135deg,#f6d08a,#d0912c);color:#141212;font-weight:700}
+  .sw{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-bottom:1px solid var(--line)}
+  .sw input{width:26px;height:26px;accent-color:#d0912c}
+  .tag{font-size:12px;color:#141212;background:var(--gold2);border-radius:6px;padding:1px 6px;margin-left:6px}
 </style>
 </head>
 <body>
 <header><span class="brand">ЭКРАН</span><span id="net" class="dot"></span></header>
 <main>
+  <div id="seg" class="seg"></div>
   <section id="locked" hidden><h1>Нужен ключ</h1><p>Откройте ссылку с ключом, которую прислал Claude. Это нужно один раз.</p></section>
 
   <section id="send" class="tab">
@@ -39,6 +46,13 @@
     <ul id="items" class="list"></ul>
   </section>
 
+  <section id="opts" class="tab" hidden>
+    <h1>Настройки экрана</h1>
+    <div class="card" id="sets"></div>
+    <h1 style="margin-top:24px">Instagram</h1>
+    <div class="card" id="ig"></div>
+  </section>
+
   <section id="line" class="tab" hidden>
     <h1>Бегущая строка</h1>
     <textarea id="ticker" maxlength="500" placeholder="Например: Акция «Вскрой сейф» до 31 декабря — скидка 50 000 ₸"></textarea>
@@ -50,6 +64,7 @@
   <button data-tab="send" class="on">Добавить</button>
   <button data-tab="now">На экране</button>
   <button data-tab="line">Строка</button>
+  <button data-tab="opts">Настройки</button>
 </nav>
 <script>
 'use strict';
@@ -65,22 +80,31 @@ async function api(path, opts = {}) {
   return r.json();
 }
 const net = ok => $('#net').className = 'dot ' + (ok ? 'ok' : 'bad');
+let sid = 'zal', screens = [];
+try { sid = localStorage.getItem('screen') || 'zal'; } catch {}
+function drawSeg() {
+  $('#seg').innerHTML = screens.map(x => `<button data-s="${x.id}" class="${x.id === sid ? 'on' : ''}">${esc(x.name)}</button>`).join('');
+  document.querySelectorAll('[data-s]').forEach(b => b.onclick = () => { sid = b.dataset.s; try { localStorage.setItem('screen', sid); } catch {} drawSeg(); show(curTab); });
+}
+let curTab = 'send';
 function show(tab) {
+  curTab = tab;
   document.querySelectorAll('.tab').forEach(t => t.hidden = t.id !== tab);
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
-  if (tab === 'now') items(); if (tab === 'line') line();
+  if (tab === 'now') items(); if (tab === 'line') line(); if (tab === 'opts') opts();
 }
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => show(b.dataset.tab));
 
 // ---- загрузка (та же докачка, что в пульте)
 const queue = []; let busy = false;
 $('#files').onchange = e => {
-  for (const f of e.target.files) { const it = { file: f, done: 0, state: 'ждёт', el: document.createElement('li') }; queue.push(it); $('#queue').prepend(it.el); draw(it); }
+  for (const f of e.target.files) { const it = { file: f, screen: sid, done: 0, state: 'ждёт', el: document.createElement('li') }; queue.push(it); $('#queue').prepend(it.el); draw(it); }
   e.target.value = ''; run();
 };
 function draw(it) {
   const pct = Math.floor(it.done / it.file.size * 100) || 0;
-  it.el.innerHTML = `<div class="row"><span class="name">${esc(it.file.name)}</span><span class="meta">${mb(it.file.size)}</span></div>
+  const sname = (screens.find(x => x.id === it.screen) || {}).name || it.screen;
+  it.el.innerHTML = `<div class="row"><span class="name">${esc(it.file.name)}</span><span class="meta">${mb(it.file.size)}</span></div><div class="meta">→ ${esc(sname)}</div>
     <div class="row"><span class="st ${it.state === 'на экране' ? 'done' : it.err ? 'err' : 'run'}">${esc(it.state)}</span><span class="meta">${pct}%</span></div>
     <div class="bar"><i style="width:${pct}%"></i></div>`;
 }
@@ -97,7 +121,7 @@ async function send(it) {
     try {
       it.err = false; it.state = 'загружается'; draw(it);
       const init = await api('/api/upload/init', { method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ name: it.file.name, size: it.file.size, label: '' }) });
+        body: JSON.stringify({ name: it.file.name, size: it.file.size, label: '', screen: it.screen }) });
       let off = init.offset;
       while (off < it.file.size) {
         const r = await api(`/api/upload/${init.id}?offset=${off}`, { method: 'PUT', body: it.file.slice(off, Math.min(off + CHUNK, it.file.size)) });
@@ -116,34 +140,77 @@ async function send(it) {
 // ---- список на экране
 let cur = [];
 async function items() {
-  const d = await api('/api/screen/items'); net(true); cur = d.items;
+  const d = await api('/api/screens/' + sid); net(true); cur = d.items;
   $('#items').innerHTML = cur.length ? cur.map((f, i) => `<li><div class="it">
       ${f.type === 'video' ? `<video class="thumb" src="${f.url}#t=1" preload="metadata" muted playsinline></video>` : `<img class="thumb" src="${f.url}">`}
-      <div style="flex:1;min-width:0"><div class="name">${i + 1}. ${esc(f.name)}</div><div class="meta">${f.type === 'video' ? 'ролик' : 'картинка, 12 с'} · ${mb(f.size)}</div>
+      <div style="flex:1;min-width:0"><div class="name">${i + 1}. ${esc(f.title)}${f.source === 'instagram' ? '<span class="tag">Instagram</span>' : ''}</div><div class="meta">${f.type === 'video' ? 'ролик' : 'картинка, 12 с'} · ${mb(f.size)}</div>
       <div class="move"><button data-up="${i}" ${i ? '' : 'disabled'}>↑</button><button data-down="${i}" ${i < cur.length - 1 ? '' : 'disabled'}>↓</button><button class="rm" data-rm="${i}">Убрать</button></div></div></div></li>`).join('')
     : '<li class="meta">Пока пусто — добавьте ролик на вкладке «Добавить»</li>';
   document.querySelectorAll('[data-up]').forEach(b => b.onclick = () => move(+b.dataset.up, -1));
   document.querySelectorAll('[data-down]').forEach(b => b.onclick = () => move(+b.dataset.down, 1));
   document.querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => {
-    const f = cur[+b.dataset.rm]; if (!confirm(`Убрать «${f.name}» с экрана?`)) return;
-    await api('/api/screen/item/' + encodeURIComponent(f.name), { method: 'DELETE' }); items();
+    const f = cur[+b.dataset.rm];
+    if (!confirm(f.source === 'instagram' ? `Убрать этот рилс из Instagram со всех экранов? Он больше не будет скачиваться.` : `Убрать «${f.title}» с экрана?`)) return;
+    await api('/api/screens/' + sid + '/item/' + f.name.split('/').map(encodeURIComponent).join('/'), { method: 'DELETE' }); items();
   });
 }
 async function move(i, d) {
   const names = cur.map(f => f.name); const [x] = names.splice(i, 1); names.splice(i + d, 0, x);
-  await api('/api/screen/order', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ names }) });
+  await api('/api/screens/' + sid + '/order', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ names }) });
   items();
 }
 
 // ---- бегущая строка
-async function line() { const d = await api('/api/screen/items'); net(true); $('#ticker').value = d.ticker || ''; }
+async function line() { const d = await api('/api/screens/' + sid); net(true); $('#ticker').value = d.ticker || ''; }
 $('#saveTicker').onclick = async () => {
-  try { await api('/api/screen/ticker', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: $('#ticker').value }) });
+  try { await api('/api/screens/' + sid + '/ticker', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: $('#ticker').value }) });
     $('#tickerHint').textContent = 'Сохранено — на телевизоре обновится в течение 30 секунд.'; }
   catch (e) { $('#tickerHint').textContent = 'Не получилось: ' + e.message; }
 };
+// ---- настройки экрана и Instagram
+const SETS = [['sound', 'Звук'], ['clock', 'Часы и дата'], ['ticker', 'Бегущая строка'], ['instagram', 'Рилсы из Instagram'], ['full', 'Ролик на весь экран (без боковых панелей)']];
+async function opts() {
+  const d = await api('/api/screens/' + sid); net(true); const st = d.settings;
+  $('#sets').innerHTML = SETS.map(([k, t]) => `<label class="sw"><span>${t}</span><input type="checkbox" data-k="${k}" ${(k === 'full' ? st.fit === 'full' : st[k]) ? 'checked' : ''}></label>`).join('');
+  document.querySelectorAll('[data-k]').forEach(c => c.onchange = async () => {
+    const body = c.dataset.k === 'full' ? { fit: c.checked ? 'full' : 'frame' } : { [c.dataset.k]: c.checked };
+    await api('/api/screens/' + sid + '/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  });
+  drawIg(await api('/api/instagram'));
+}
+function drawIg(g, msg) {
+  const when = g.last_sync ? new Date(g.last_sync * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : 'ещё не было';
+  $('#ig').innerHTML = g.connected ? `
+    <div><span>Аккаунт</span><b>@${esc(g.username)}</b></div>
+    <div><span>Рилсов на экране</span><b>${g.count}</b></div>
+    <div><span>Последняя проверка</span><b>${esc(when)}</b></div>
+    ${g.skipped_music ? `<p class="hint">Пропущено с музыкой из библиотеки Instagram: ${g.skipped_music}. Их Instagram не отдаёт — добавьте вручную.</p>` : ''}
+    ${g.last_error ? `<p class="hint st err">Ошибка: ${esc(g.last_error)}</p>` : ''}
+    <label class="field" style="margin-top:12px">Показывать последних рилсов
+      <input id="keep" type="number" min="1" max="50" value="${g.keep}"></label>
+    <div class="btns"><button id="igSync">Проверить сейчас</button><button id="igOff">Отключить</button></div>
+    ${msg ? `<p class="hint">${esc(msg)}</p>` : ''}` : `
+    <p class="hint">Вставьте ключ доступа Instagram (выдаётся один раз в кабинете Meta для разработчиков — Claude проведёт по шагам).</p>
+    <textarea id="igToken" placeholder="IGAA…" style="min-height:90px"></textarea>
+    <button id="igConnect" class="big-btn" style="margin-top:12px">Подключить</button>
+    ${msg ? `<p class="hint st err">${esc(msg)}</p>` : ''}`;
+  const post = (u, b) => api(u, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b || {}) });
+  if (g.connected) {
+    $('#igSync').onclick = async () => { $('#igSync').textContent = 'Проверяю…'; drawIg(await post('/api/instagram/sync'), 'Готово'); };
+    $('#igOff').onclick = async () => { if (confirm('Отключить Instagram? Уже скачанные рилсы останутся.')) drawIg(await post('/api/instagram/disconnect')); };
+    $('#keep').onchange = async () => drawIg(await post('/api/instagram/keep', { keep: +$('#keep').value }), 'Сохранено');
+  } else {
+    $('#igConnect').onclick = async () => {
+      $('#igConnect').textContent = 'Подключаю…';
+      try { drawIg(await post('/api/instagram/token', { token: $('#igToken').value }), 'Подключено, рилсы скачиваются'); }
+      catch (e) { drawIg(g, e.message); }
+    };
+  }
+}
+
 document.addEventListener('visibilitychange', () => { if (!document.hidden && queue.length) run(); });
-api('/api/me').then(() => net(true)).catch(e => { if (e.message !== '401') net(false); });
+api('/api/screens').then(d => { net(true); screens = d.screens; if (!screens.find(x => x.id === sid)) sid = screens[0].id; drawSeg(); })
+  .catch(e => { if (e.message !== '401') net(false); });
 </script>
 </body>
 </html>

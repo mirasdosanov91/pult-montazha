@@ -156,48 +156,119 @@ def screen_env(tmp_path):
 
 
 def test_screen_config_defaults(screen_env):
-    cfg, _ = screen_env
+    cfg, client = screen_env
     assert cfg.role == "screen" and cfg.port == 8780 and cfg.root == cfg.path.parent
     assert cfg.screen.is_dir() and not (cfg.root / "исходники").exists()
+    d = authed(cfg, client).get("/api/screens").json()
+    assert [x["id"] for x in d["screens"]] == ["zal", "ulica"] and d["instagram"]["connected"] is False
+
+
+def up(c, name, data, screen):
+    r = c.post("/api/upload/init", json={"name": name, "size": len(data), "screen": screen})
+    assert r.status_code == 200, r.text
+    r = r.json()
+    c.put(f"/api/upload/{r['id']}?offset=0", content=data)
+    assert c.post(f"/api/upload/{r['id']}/finish").status_code == 200
 
 
 def test_screen_upload_playlist_order_remove(screen_env):
     cfg, client = screen_env
     c = authed(cfg, client)
+    assert c.post("/api/upload/init", json={"name": "x.mp4", "size": 1}).status_code == 400  # экран не выбран
+    assert c.post("/api/upload/init", json={"name": "x.mp4", "size": 1, "screen": "../x"}).status_code == 400
     for name, data in (("Рилс сейф.mp4", b"v1"), ("акция.jpg", b"img"), ("Рилс 2.mp4", b"v2")):
-        r = c.post("/api/upload/init", json={"name": name, "size": len(data)}).json()
-        c.put(f"/api/upload/{r['id']}?offset=0", content=data)
-        assert c.post(f"/api/upload/{r['id']}/finish").status_code == 200
-    assert (cfg.screen / "Рилс сейф.mp4").exists()  # прямо в папку экрана, без папок по датам
-    # плейлист публичный (для телевизора), без ключа
+        up(c, name, data, "zal")
+    up(c, "улица.mp4", b"st", "ulica")
+    assert (cfg.screen / "zal" / "Рилс сейф.mp4").exists() and (cfg.screen / "ulica" / "улица.mp4").exists()
     anon = TestClient(create_app(cfg), base_url="http://tv")
-    pl = anon.get("/screen/playlist").json()
+    pl = anon.get("/screen/zal/playlist").json()
     assert [i["name"] for i in pl["items"]] == ["Рилс сейф.mp4", "акция.jpg", "Рилс 2.mp4"]
     assert pl["items"][1]["type"] == "image" and pl["items"][1]["seconds"] == 12
+    assert pl["settings"]["sound"] is True and pl["settings"]["fit"] == "frame"
     assert anon.get(pl["items"][0]["url"]).content == b"v1"
+    st = anon.get("/screen/ulica/playlist").json()
+    assert [i["name"] for i in st["items"]] == ["улица.mp4"] and st["settings"]["sound"] is False
     assert anon.get("/screen").status_code == 200
+    assert anon.get("/screen/nope/playlist").status_code == 404
     # управление — только с ключом
-    assert anon.post("/api/screen/order", json={"names": []}).status_code == 401
-    assert anon.delete("/api/screen/item/акция.jpg").status_code == 401
-    c.post("/api/screen/order", json={"names": ["Рилс 2.mp4", "Рилс сейф.mp4", "акция.jpg", "чужое.mp4"]})
-    assert [i["name"] for i in anon.get("/screen/playlist").json()["items"]] == ["Рилс 2.mp4", "Рилс сейф.mp4", "акция.jpg"]
-    assert c.delete("/api/screen/item/акция.jpg").json()["ok"]
-    assert not (cfg.screen / "акция.jpg").exists() and (cfg.screen / ".убрано" / "акция.jpg").exists()
-    assert anon.get("/screen/media/..%2Fconfig.json").status_code == 404
-    assert anon.get("/screen/media/порядок.json").status_code == 404
+    assert anon.post("/api/screens/zal/order", json={"names": []}).status_code == 401
+    assert anon.delete("/api/screens/zal/item/акция.jpg").status_code == 401
+    c.post("/api/screens/zal/order", json={"names": ["Рилс 2.mp4", "Рилс сейф.mp4", "акция.jpg", "чужое.mp4"]})
+    assert [i["name"] for i in anon.get("/screen/zal/playlist").json()["items"]] == ["Рилс 2.mp4", "Рилс сейф.mp4", "акция.jpg"]
+    assert c.delete("/api/screens/zal/item/акция.jpg").json()["ok"]
+    assert not (cfg.screen / "zal" / "акция.jpg").exists() and (cfg.screen / "zal" / ".убрано" / "акция.jpg").exists()
+    assert anon.get("/screen/zal/media/..%2Fulica%2Fулица.mp4").status_code == 404
+    assert anon.get("/screen/zal/media/порядок.json").status_code == 404
 
 
-def test_screen_ticker(screen_env):
+def test_screen_ticker_and_settings(screen_env):
     cfg, client = screen_env
     c = authed(cfg, client)
-    t = c.post("/api/screen/ticker", json={"text": "  Акция  «Вскрой сейф»\n до 31 декабря  "}).json()["ticker"]
+    t = c.post("/api/screens/zal/ticker", json={"text": "  Акция  «Вскрой сейф»\n до 31 декабря  "}).json()["ticker"]
     assert t == "Акция «Вскрой сейф» до 31 декабря"
-    assert TestClient(create_app(cfg)).get("/screen/playlist").json()["ticker"] == t
+    anon = TestClient(create_app(cfg))
+    assert anon.get("/screen/zal/playlist").json()["ticker"] == t
+    assert anon.get("/screen/ulica/playlist").json()["ticker"] == ""
+    s = c.post("/api/screens/ulica/settings", json={"clock": True, "fit": "frame"}).json()
+    assert s["clock"] is True and s["fit"] == "frame" and s["sound"] is False
+    assert c.post("/api/screens/ulica/settings", json={"fit": "huge"}).status_code == 400
+    assert c.post("/api/screens/ulica/settings", json={"evil": True}).status_code == 400
 
 
-def test_pult_role_has_no_screen(env):
-    _, client = env
-    assert client.get("/screen/playlist").status_code == 404
+class FakeIG:
+    def __init__(self):
+        self.media = []
+        self.downloads = []
+
+    def get_json(self, url):
+        if "/me?" in url:
+            return {"user_id": "1", "username": "doctordos"} if "GOODTOKEN" in url else {}
+        if "refresh_access_token" in url:
+            return {"access_token": "GOODTOKEN_NEW_aaaaaaaaaaaaaaaa"}
+        return {"data": self.media}
+
+    def download(self, url, dest):
+        self.downloads.append(url)
+        dest.write_bytes(url.encode())
+
+
+def test_instagram_sync(screen_env, monkeypatch):
+    cfg, client = screen_env
+    c = authed(cfg, client)
+    app_ig = client.app.state.instagram
+    fake = FakeIG()
+    app_ig.get_json, app_ig.download = fake.get_json, fake.download
+    fake.media = [
+        {"id": "111", "media_type": "VIDEO", "timestamp": "2026-12-15T10:00:00+0000", "media_url": "https://cdn/111.mp4"},
+        {"id": "222", "media_type": "VIDEO", "timestamp": "2026-12-16T10:00:00+0000"},  # музыка из библиотеки
+        {"id": "333", "media_type": "IMAGE", "timestamp": "2026-12-16T11:00:00+0000", "media_url": "https://cdn/333.jpg"},
+        {"id": "444", "media_type": "VIDEO", "timestamp": "2026-12-17T10:00:00+0000", "media_url": "https://cdn/444.mp4"},
+    ]
+    assert c.post("/api/instagram/token", json={"token": "bad token"}).status_code == 400
+    assert c.post("/api/instagram/token", json={"token": "WRONGTOKEN_aaaaaaaaaaaaaaaaaa"}).status_code == 400
+    st = c.post("/api/instagram/token", json={"token": "GOODTOKEN_aaaaaaaaaaaaaaaaaaaa"}).json()
+    assert st["connected"] and st["username"] == "doctordos" and st["count"] == 2 and st["skipped_music"] == 1
+    items = TestClient(create_app(cfg)).get("/screen/zal/playlist").json()["items"]
+    assert [i["source"] for i in items] == ["instagram", "instagram"]
+    assert items[0]["title"].startswith("IG 2026-12-17")  # свежий первым
+    # «последние 1» — старый уходит
+    assert c.post("/api/instagram/keep", json={"keep": 1}).json()["count"] == 1
+    # убрали вручную — больше не скачивается
+    key = TestClient(create_app(cfg)).get("/screen/zal/playlist").json()["items"][0]["name"]
+    assert c.delete("/api/screens/zal/item/" + key).json()["ok"]
+    n = len(fake.downloads)
+    c.post("/api/instagram/sync")
+    assert len(fake.downloads) == n and TestClient(create_app(cfg)).get("/screen/zal/playlist").json()["items"] == []
+    # на экране, где Instagram выключен, рилсов нет
+    c.post("/api/screens/ulica/settings", json={"instagram": False})
+    c.post("/api/instagram/keep", json={"keep": 5})
+    assert all(i["source"] == "manual" for i in TestClient(create_app(cfg)).get("/screen/ulica/playlist").json()["items"])
+    assert any(i["source"] == "instagram" for i in TestClient(create_app(cfg)).get("/screen/zal/playlist").json()["items"])
+    # ошибка сети не роняет, а пишется в состояние
+    def boom(url):
+        raise OSError("нет интернета")
+    app_ig.get_json = boom
+    assert "нет интернета" in c.post("/api/instagram/sync").json()["last_error"]
 
 
 def test_setup_only_local(screen_env):

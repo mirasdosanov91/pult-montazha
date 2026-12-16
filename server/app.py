@@ -11,7 +11,8 @@ from fastapi.staticfiles import StaticFiles
 
 from . import core
 from .push import Push
-from .screen import Screen
+from .instagram import Instagram
+from .screen import Screens, valid_screen_id
 
 COOKIE = "pult_key"
 
@@ -27,7 +28,9 @@ def create_app(cfg: core.Config, push: Push | None = None) -> FastAPI:
     uploads = core.Uploads(cfg, dest=cfg.screen, dated=False) if screen_role else core.Uploads(cfg)
     uploads.cleanup()
     push = push or Push(cfg)
-    scr = Screen(cfg) if screen_role else None
+    scr = Screens(cfg) if screen_role else None
+    ig = Instagram(cfg, scr.ig_dir) if scr else None
+    app.state.instagram = ig
 
     def auth(request: Request) -> None:
         got = request.cookies.get(COOKIE) or request.headers.get("x-pult-key") or ""
@@ -54,8 +57,11 @@ def create_app(cfg: core.Config, push: Push | None = None) -> FastAPI:
     @app.post("/api/upload/init", dependencies=[Depends(auth)])
     async def up_init(request: Request):
         body = await request.json()
+        sub = str(body.get("screen", "")) if scr else ""
+        if scr and sub not in scr.displays:
+            raise HTTPException(400, "не выбран экран")
         try:
-            return uploads.init(str(body.get("name", "")), int(body.get("size", 0)), str(body.get("label", "")))
+            return uploads.init(str(body.get("name", "")), int(body.get("size", 0)), str(body.get("label", "")), sub=sub)
         except (ValueError, TypeError) as e:
             raise HTTPException(400, str(e))
 
@@ -122,8 +128,14 @@ def create_app(cfg: core.Config, push: Push | None = None) -> FastAPI:
     def push_test():
         return {"sent": push.send("Пульт монтажа", "Уведомления работают", "/")}
 
-    # ---- экран в зоне ожидания (только на компьютере клиники)
+    # ---- экраны клиники (только на компьютере клиники)
     if scr:
+        def disp(sid: str):
+            try:
+                return scr.get(sid)
+            except KeyError:
+                raise HTTPException(404, "нет такого экрана")
+
         @app.get("/")
         def screen_admin():
             return FileResponse(web_dir() / "screen-admin.html")
@@ -138,18 +150,19 @@ def create_app(cfg: core.Config, push: Push | None = None) -> FastAPI:
             import io
             import qrcode
             import qrcode.image.svg
+            from fastapi.responses import HTMLResponse
             pair = f"https://{cfg.ts_name}/pair?key={cfg.key}" if cfg.ts_name else ""
             svg = ""
             if pair:
                 buf = io.BytesIO()
                 qrcode.make(pair, image_factory=qrcode.image.svg.SvgPathImage, box_size=12).save(buf)
                 svg = buf.getvalue().decode()
-            from fastapi.responses import HTMLResponse
+            tvs = "".join(f'<p>{d["name"]}:<br><b style="font-size:34px;color:#f6c977">{cfg.lan_url}?s={d["id"]}</b></p>'
+                          for d in scr.list())
             body = f"""<!DOCTYPE html><html lang="ru"><meta charset="utf-8"><title>Экран клиники — настройка</title>
 <body style="font:20px/1.5 Segoe UI,sans-serif;background:#0b0906;color:#f4eee3;padding:40px;max-width:900px">
 <h1 style="color:#f6c977">Экран клиники работает</h1>
-<h2>1. Телевизор</h2><p>В браузере телевизора LG откройте адрес:<br>
-<b style="font-size:34px;color:#f6c977">{cfg.lan_url}</b></p>
+<h2>1. Телевизор</h2><p>В браузере телевизора откройте адрес своего экрана:</p>{tvs}
 <h2>2. iPhone</h2>
 {('<p>Наведите камеру iPhone на код и откройте ссылку в Safari:</p><div style="background:#fff;display:inline-block;padding:16px">' + svg + '</div>') if svg else '<p style="color:#ff5a47">Tailscale не найден или не включён. Установите Tailscale, войдите тем же аккаунтом, что на iPhone, и перезапустите ekran.exe.</p>'}
 </body></html>"""
@@ -159,39 +172,83 @@ def create_app(cfg: core.Config, push: Push | None = None) -> FastAPI:
         def tv_page():  # для телевизора по местной сети, без ключа: только публичные ролики
             return FileResponse(web_dir() / "tv.html")
 
-        @app.get("/screen/playlist")
-        def playlist():
-            return scr.playlist()
+        @app.get("/screen/{sid}/playlist")
+        def playlist(sid: str):
+            return disp(sid).playlist()
 
-        @app.get("/screen/media/{name}")
-        def screen_media(name: str):
+        @app.get("/screen/{sid}/media/{key:path}")
+        def screen_media(sid: str, key: str):
             try:
-                return FileResponse(scr.file(name), headers={"Cache-Control": "public, max-age=86400"})
+                return FileResponse(disp(sid).file(key), headers={"Cache-Control": "public, max-age=86400"})
             except KeyError:
                 raise HTTPException(404, "нет такого файла")
 
-        @app.post("/api/screen/order", dependencies=[Depends(auth)])
-        async def screen_order(request: Request):
+        @app.get("/api/screens", dependencies=[Depends(auth)])
+        def screens():
+            return {"screens": scr.list(), "instagram": ig.public_state()}
+
+        @app.get("/api/screens/{sid}", dependencies=[Depends(auth)])
+        def screen_items(sid: str):
+            return disp(sid).playlist()
+
+        @app.post("/api/screens/{sid}/order", dependencies=[Depends(auth)])
+        async def screen_order(sid: str, request: Request):
             try:
-                return scr.set_order((await request.json()).get("names"))
+                return disp(sid).set_order((await request.json()).get("names"))
             except (ValueError, AttributeError) as e:
                 raise HTTPException(400, str(e))
 
-        @app.delete("/api/screen/item/{name}", dependencies=[Depends(auth)])
-        def screen_remove(name: str):
+        @app.delete("/api/screens/{sid}/item/{key:path}", dependencies=[Depends(auth)])
+        def screen_remove(sid: str, key: str):
             try:
-                scr.remove(name)
+                disp(sid).remove(key)
             except KeyError:
                 raise HTTPException(404, "нет такого файла")
+            if key.startswith("ig/"):
+                ig.forget(key[3:])
             return {"ok": True}
 
-        @app.post("/api/screen/ticker", dependencies=[Depends(auth)])
-        async def screen_ticker(request: Request):
-            return {"ticker": scr.set_ticker((await request.json()).get("text", ""))}
+        @app.post("/api/screens/{sid}/ticker", dependencies=[Depends(auth)])
+        async def screen_ticker(sid: str, request: Request):
+            return {"ticker": disp(sid).set_ticker((await request.json()).get("text", ""))}
 
-        @app.get("/api/screen/items", dependencies=[Depends(auth)])
-        def screen_items():
-            return scr.playlist()
+        @app.post("/api/screens/{sid}/settings", dependencies=[Depends(auth)])
+        async def screen_settings(sid: str, request: Request):
+            try:
+                return disp(sid).set_settings(await request.json())
+            except ValueError as e:
+                raise HTTPException(400, str(e))
+
+        # ---- Instagram
+        @app.get("/api/instagram", dependencies=[Depends(auth)])
+        def ig_state():
+            return ig.public_state()
+
+        @app.post("/api/instagram/token", dependencies=[Depends(auth)])
+        async def ig_token(request: Request):
+            try:
+                ig.connect((await request.json()).get("token", ""))
+            except ValueError as e:
+                raise HTTPException(400, str(e))
+            except Exception:
+                raise HTTPException(400, "Instagram не принял ключ — проверьте, что скопирован целиком")
+            return ig.sync()
+
+        @app.post("/api/instagram/keep", dependencies=[Depends(auth)])
+        async def ig_keep(request: Request):
+            try:
+                ig.set_keep(int((await request.json()).get("keep", 10)))
+            except (ValueError, TypeError) as e:
+                raise HTTPException(400, str(e))
+            return ig.sync()
+
+        @app.post("/api/instagram/sync", dependencies=[Depends(auth)])
+        def ig_sync():
+            return ig.sync()
+
+        @app.post("/api/instagram/disconnect", dependencies=[Depends(auth)])
+        def ig_off():
+            return ig.disconnect()
 
     @app.exception_handler(HTTPException)
     async def http_err(_req: Request, exc: HTTPException):

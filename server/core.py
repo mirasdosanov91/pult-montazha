@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 CHUNK_MAX = 16 * 1024 * 1024
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".webm"}
 READY_EXT = VIDEO_EXT | {".png", ".jpg", ".jpeg", ".webp", ".gif"}
@@ -140,17 +140,19 @@ class Uploads:
     def _valid_id(uid: str) -> bool:
         return bool(re.fullmatch(r"[0-9a-f]{32}", uid or ""))
 
-    def init(self, name: str, size: int, label: str, day: str | None = None) -> dict:
+    def init(self, name: str, size: int, label: str, day: str | None = None, sub: str = "") -> dict:
         if size <= 0 or size > 50 * 1024**3:
             raise ValueError("bad size")
+        if sub and not re.fullmatch(r"[a-z0-9_-]{1,20}", sub):
+            raise ValueError("bad folder")
         name = safe_name(name, "video")
         label = safe_name(label, "", keep_ext=False) if label else ""
         day = day or datetime.now().strftime("%Y-%m-%d")
-        uid = hashlib.sha256(f"{name}|{size}|{label}|{day}".encode()).hexdigest()[:32]
+        uid = hashlib.sha256(f"{name}|{size}|{label}|{day}|{sub}".encode()).hexdigest()[:32]
         with self.lock:
             meta = self._meta(uid)
             if not meta.exists():
-                meta.write_text(json.dumps({"name": name, "size": size, "label": label, "day": day,
+                meta.write_text(json.dumps({"name": name, "size": size, "label": label, "day": day, "sub": sub,
                                             "started": time.time()}, ensure_ascii=False), encoding="utf-8")
                 self._part(uid).touch()
         return {"id": uid, "offset": self.offset(uid), "size": size}
@@ -187,7 +189,7 @@ class Uploads:
                 folder_name = meta["day"] + (f" {meta['label']}" if meta["label"] else "")
                 folder = self.dest / safe_name(folder_name, meta["day"], keep_ext=False)
             else:
-                folder = self.dest
+                folder = self.dest / meta["sub"] if meta.get("sub") else self.dest
             folder.mkdir(parents=True, exist_ok=True)
             dest = unique_path(folder, meta["name"])
             if not inside(self.dest, dest):

@@ -107,7 +107,8 @@ def main() -> None:
         host = "0.0.0.0"  # телевизор в той же сети берёт страницу экрана
         cfg.lan_url = f"http://{lan_ip()}:{cfg.port}/screen"
         cfg.ts_name = ts_dns_name()
-        (base / "адрес для телевизора.txt").write_text(cfg.lan_url + "\n", encoding="utf-8")
+        (base / "адрес для телевизора.txt").write_text(
+            f"Зал ожидания: {cfg.lan_url}?s=zal\nУлица: {cfg.lan_url}?s=ulica\n", encoding="utf-8")
         log.info("screen for TV: %s, tailscale: %s", cfg.lan_url, cfg.ts_name)
         if first_run:
             import threading
@@ -115,7 +116,11 @@ def main() -> None:
             threading.Timer(3, lambda: webbrowser.open(f"http://localhost:{cfg.port}/setup")).start()
     else:
         Watcher(cfg, push).start()
-    uvicorn.run(create_app(cfg, push), host=host, port=cfg.port, log_config=None,
+    app = create_app(cfg, push)
+    if cfg.role == "screen":
+        from server.instagram import Syncer
+        Syncer(app.state.instagram).start()
+    uvicorn.run(app, host=host, port=cfg.port, log_config=None,
                 proxy_headers=True, forwarded_allow_ips="127.0.0.1")
 
 
