@@ -39,13 +39,13 @@ $('#files').onchange = e => {
 function draw(it) {
   const pct = it.file.size ? Math.floor(it.done / it.file.size * 100) : 0;
   it.el.innerHTML = `<div class="row"><span class="name">${esc(it.file.name)}</span><span class="meta">${mb(it.file.size)}</span></div>
-    <div class="row"><span class="st ${it.state === 'на ноутбуке' ? 'done' : it.err ? 'err' : 'run'}">${esc(it.state)}</span><span class="meta">${pct}%</span></div>
+    <div class="row"><span class="st ${it.state === 'на ПК' ? 'done' : it.err ? 'err' : 'run'}">${esc(it.state)}</span><span class="meta">${pct}%</span></div>
     <div class="bar"><i style="width:${pct}%"></i></div>${it.dest ? `<div class="meta">${esc(it.dest)}</div>` : ''}`;
 }
 async function run() {
   if (busy) return; busy = true;
   try { wake = await navigator.wakeLock?.request('screen'); } catch { wake = null; }
-  for (const it of queue) if (it.state !== 'на ноутбуке') await send(it);
+  for (const it of queue) if (it.state !== 'на ПК') await send(it);
   try { await wake?.release(); } catch {}
   busy = false;
 }
@@ -63,7 +63,7 @@ async function send(it) {
         off = r.offset; it.done = off; draw(it); net(true); tries = 0;
       }
       const fin = await api(`/api/upload/${init.id}/finish`, { method: 'POST' });
-      it.state = 'на ноутбуке'; it.dest = `исходники\\${fin.folder}\\${fin.name}`; it.done = it.file.size; draw(it);
+      it.state = 'на ПК'; it.dest = `исходники\\${fin.folder}\\${fin.name}`; it.done = it.file.size; draw(it);
       return;
     } catch (e) {
       if (String(e.message) === '401') return;
@@ -74,17 +74,25 @@ async function send(it) {
   }
 }
 
-// ---------- задания
-const STATE = { running: ['идёт', 'run'], queued: ['в очереди', 'run'], done: ['готово', 'done'], finished: ['готово', 'done'],
-  completed: ['готово', 'done'], ok: ['готово', 'done'], error: ['ошибка', 'err'], failed: ['ошибка', 'err'] };
+// ---------- задания: одна строка о работе и только сбои
+const DONE = ['done', 'finished', 'complete', 'completed', 'ok', 'success'], FAIL = ['error', 'failed', 'fail'];
+const STALE = 3600, DAY = 86400;  // час без новостей — задание прервано; сбои показываем за сутки
 async function jobs() {
   const list = await api('/api/jobs'); net(true);
-  $('#jobs-list').innerHTML = list.length ? list.map(j => {
-    const [word, cls] = STATE[j.state] || [j.state, ''];
-    const pct = typeof j.progress === 'number' ? ` · ${Math.round(j.progress <= 1 ? j.progress * 100 : j.progress)}%` : '';
-    return `<li><div class="row"><span class="name">${esc(j.step || 'задание')}</span><span class="st ${cls}">${esc(word)}${pct}</span></div>
-      <div class="meta">${esc(j.id)} · ${ago(j.started)}</div>${j.error ? `<div class="meta st err">${esc(j.error)}</div>` : ''}</li>`;
-  }).join('') : '<li class="meta">Заданий пока нет</li>';
+  const now = Date.now() / 1000;
+  const fails = list.filter(j => FAIL.includes(j.state) && now - j.updated < DAY).slice(0, 5);
+  const work = list.filter(j => !DONE.includes(j.state) && !FAIL.includes(j.state) && !['cancelled', 'unknown'].includes(j.state) && now - j.updated < STALE);
+  const last = Math.max(0, ...list.filter(j => DONE.includes(j.state)).map(j => j.updated));
+  const p = work[0]?.progress;
+  const pct = typeof p === 'number' ? Math.min(100, Math.round(p <= 1 ? p * 100 : p)) : null;
+  const top = work.length
+    ? `<li><div class="row"><span class="name">Идёт работа</span><span class="st run">${pct === null ? '' : pct + '%'}</span></div>
+      <div class="meta">Начато: ${ago(Math.min(...work.map(j => j.started)))}</div>${pct === null ? '' : `<div class="bar"><i style="width:${pct}%"></i></div>`}</li>`
+    : `<li><div class="row"><span class="name">Сейчас ничего не считается</span></div>
+      <div class="meta">${last ? 'Последняя работа: ' + ago(last) : 'Заданий пока не было'}</div></li>`;
+  $('#jobs-list').innerHTML = top + (fails.length ? `<li class="meta">Сбои за сутки. Если ролик не пришёл, напишите Claude.</li>` : '') + fails.map(j =>
+    `<li><div class="row"><span class="name st err">Сбой</span><span class="meta">${ago(j.updated)}</span></div>
+      <div class="meta">${esc(j.error || j.step || 'без описания')}</div></li>`).join('');
 }
 
 // ---------- готовые
@@ -111,7 +119,7 @@ async function save(f, btn) {
   btn.textContent = 'Сохранить в Фото';
 }
 
-// ---------- ноутбук и уведомления
+// ---------- ПК и уведомления
 async function laptop() {
   const h = await api('/api/health'); net(true);
   const g = h.gpu;
