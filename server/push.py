@@ -76,6 +76,8 @@ class Push:
 
 DONE = {"done", "finished", "complete", "completed", "ok", "success"}
 FAIL = {"error", "failed", "fail"}
+# О чём присылать уведомления на телефон. Задания и ошибки видны в самом пульте.
+NOTIFY = {"Новый ролик готов"}
 
 
 class Watcher(threading.Thread):
@@ -111,7 +113,8 @@ class Watcher(threading.Thread):
         while True:
             try:
                 for title, body in self.tick():
-                    self.push.send(title, body, "/#ready" if title.startswith("Новый") else "/#jobs")
+                    if title in NOTIFY:
+                        self.push.send(title, body, "/#ready")
             except Exception as e:
                 log.warning("watcher: %s", e)
             time.sleep(self.every)
