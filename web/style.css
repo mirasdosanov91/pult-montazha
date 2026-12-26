@@ -34,3 +34,6 @@ nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:rgba(22,18,12
   padding-bottom:env(safe-area-inset-bottom)}
 nav button{flex:1;padding:14px 4px;background:none;border:0;color:var(--quiet);font-size:15px}
 nav button.on{color:var(--gold2);font-weight:700}
+#dos{position:fixed;left:0;right:0;top:calc(env(safe-area-inset-top) + 45px);bottom:calc(env(safe-area-inset-bottom) + 50px)}
+#dos[hidden]{display:none}
+#dos iframe{display:block;width:100%;height:100%;border:0;background:var(--bg)}

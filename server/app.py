@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import hmac
+import re
 import sys
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import core
+from . import core, dos
 from .push import Push
 from .instagram import Instagram
 from .screen import Screens, valid_screen_id
@@ -127,6 +129,26 @@ def create_app(cfg: core.Config, push: Push | None = None) -> FastAPI:
     @app.post("/api/push/test", dependencies=[Depends(auth)])
     def push_test():
         return {"sent": push.send("Пульт монтажа", "Уведомления работают", "/")}
+
+    # ---- «Дос»: помощник на этом же компьютере, открывается вкладкой пульта
+    if not screen_role:
+        @app.post("/api/push/send", dependencies=[Depends(auth)])
+        async def push_send(request: Request):
+            b = await request.json()
+            url = str(b.get("url", "/"))
+            return {"sent": await run_in_threadpool(push.send, str(b.get("title", "Пульт"))[:80], str(b.get("body", ""))[:300],
+                                                    url if url.startswith("/") and not url.startswith("//") else "/")}
+
+        @app.api_route("/dos/{path:path}", methods=["GET", "POST"], dependencies=[Depends(auth)])
+        async def dos_proxy(path: str, request: Request):
+            if path and not re.fullmatch(r"api/[a-z]{1,20}", path):
+                raise HTTPException(404, "нет такой страницы")
+            if int(request.headers.get("content-length") or 0) > dos.LIMIT:
+                raise HTTPException(413, "слишком длинная запись")
+            body = await request.body() if request.method == "POST" else None
+            code, ctype, data = await run_in_threadpool(dos.ask, cfg, request.method, path, body,
+                                                        request.headers.get("content-type", ""), request.headers.get("x-dos", ""))
+            return Response(data, status_code=code, headers={"content-type": ctype, "cache-control": "no-store"})
 
     # ---- экраны клиники (только на компьютере клиники)
     if scr:

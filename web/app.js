@@ -20,6 +20,11 @@ function show(tab) {
   document.querySelectorAll('.tab').forEach(t => t.hidden = t.id !== tab);
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   history.replaceState(null, '', '#' + tab);
+  if (tab === 'dos' && !$('#dos iframe')) {
+    const f = document.createElement('iframe');
+    f.src = '/dos/'; f.title = 'Дос'; f.allow = 'microphone; autoplay';
+    $('#dos').append(f);
+  }
   refresh(tab);
 }
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => show(b.dataset.tab));
@@ -154,8 +159,9 @@ async function refresh(tab) {
   } catch (e) { if (e.message !== '401') net(false); }
 }
 setInterval(() => { const t = location.hash.slice(1); if (t === 'jobs' || t === 'laptop') refresh(t); }, 5000);
+addEventListener('hashchange', () => { const t = location.hash.slice(1); if (t && $('#locked').hidden && document.getElementById(t)?.classList.contains('tab')) show(t); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { refresh(location.hash.slice(1)); if (queue.length) run(); } });
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
-api('/api/me').then(() => { net(true); show(['send', 'jobs', 'ready', 'laptop'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'send'); })
+api('/api/me').then(() => { net(true); show(['send', 'jobs', 'ready', 'dos', 'laptop'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'send'); })
   .catch(e => { if (e.message !== '401') net(false); });
