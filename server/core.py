@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 CHUNK_MAX = 16 * 1024 * 1024
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".webm"}
 READY_EXT = VIDEO_EXT | {".png", ".jpg", ".jpeg", ".webp", ".gif"}
