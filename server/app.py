@@ -139,6 +139,21 @@ def create_app(cfg: core.Config, push: Push | None = None) -> FastAPI:
             return {"sent": await run_in_threadpool(push.send, str(b.get("title", "Пульт"))[:80], str(b.get("body", ""))[:300],
                                                     url if url.startswith("/") and not url.startswith("//") else "/")}
 
+        @app.post("/siri")
+        async def siri(request: Request):
+            """Вход для команды Siri: без ключа пульта, свой код проверяет «Дос». Больше ничего не открывает."""
+            if int(request.headers.get("content-length") or 0) > 4000:
+                raise HTTPException(413, "слишком длинно")
+            body = b""
+            async for part in request.stream():
+                body += part
+                if len(body) > 4000:
+                    raise HTTPException(413, "слишком длинно")
+            code, ctype, data = await run_in_threadpool(dos.ask, cfg, "POST", "api/siri", body, "application/json", "1")
+            if code == 503 or not ctype.startswith("text/plain"):
+                data = ("Дос не запущен на компьютере." if code == 503 else "Дос не смог ответить. Обнови его.").encode()
+            return Response(data, status_code=code, headers={"content-type": "text/plain; charset=utf-8", "cache-control": "no-store"})
+
         @app.api_route("/dos/{path:path}", methods=["GET", "POST"], dependencies=[Depends(auth)])
         async def dos_proxy(path: str, request: Request):
             if path and not re.fullmatch(r"api/[a-z]{1,20}", path):
